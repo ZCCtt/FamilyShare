@@ -1,34 +1,95 @@
-build-docker:
-  runs-on: ubuntu-latest
-  permissions:
-    contents: read
-    packages: write
-  steps:
-    - uses: actions/checkout@v4
-    
-    - name: Log in to GitHub Container Registry
-      uses: docker/login-action@v3
-      with:
-        registry: ghcr.io
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
+name: Build Docker & APK
 
-    # 【新增】设置 QEMU 模拟器，以支持跨架构构建
-    - name: Set up QEMU
-      uses: docker/setup-qemu-action@v3
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch: # 允许手动触发
 
-    # 【新增】设置 Docker Buildx，以支持多平台构建
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v3
-        
-    - name: Lowercase Repo Name
-      run: echo "REPO_LOWER=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
-        
-    - name: Build and push Docker image
-      uses: docker/build-push-action@v5
-      with:
-        context: ./server
-        # 【新增】同时构建 amd64 和 arm64 架构
-        platforms: linux/amd64,linux/arm64
-        push: true
-        tags: ghcr.io/${{ env.REPO_LOWER }}:latest
+jobs:
+  # ==========================================
+  # 任务 1：构建服务端 Docker 镜像 (支持 AMD64 和 ARM64)
+  # ==========================================
+  build-docker:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 设置 QEMU 模拟器，以支持在 x86 环境构建 ARM 镜像
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      # 设置 Docker Buildx
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+          
+      # 将仓库名转换为全小写（解决 Docker 大写报错）
+      - name: Lowercase Repo Name
+        run: echo "REPO_LOWER=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
+          
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./server  # 服务端在 server 目录
+          platforms: linux/amd64,linux/arm64 # 同时构建两种架构
+          push: true
+          tags: ghcr.io/${{ env.REPO_LOWER }}:latest
+
+  # ==========================================
+  # 任务 2：构建带签名的 Android APK
+  # ==========================================
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Set up JDK 17
+        uses: actions/setup-java@v3
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          
+      - name: Inject Secrets to gradle.properties
+        run: |
+          cd android
+          # 启用 AndroidX (修复构建报错)
+          echo "android.useAndroidX=true" >> gradle.properties
+          echo "android.enableJetifier=true" >> gradle.properties
+          # 写入你的自定义配置
+          echo "AMAP_KEY=${{ secrets.AMAP_KEY }}" >> gradle.properties
+          echo "SERVER_URL=${{ secrets.SERVER_URL }}" >> gradle.properties
+          echo "API_TOKEN=${{ secrets.API_TOKEN }}" >> gradle.properties
+          
+      - name: Restore Keystore
+        run: |
+          # 还原你的专属签名文件
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/app/family.jks
+          
+      - name: Build APK
+        run: |
+          cd android
+          # 原仓库没传 gradlew，这里让云端生成它
+          gradle wrapper --gradle-version 8.7
+          chmod +x gradlew
+          
+          # 使用刚才恢复的 family.jks 打 Release 包
+          ./gradlew assembleRelease \
+            -Pandroid.injected.signing.store.file=$(pwd)/app/family.jks \
+            -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
+            -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
+            -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }}
+            
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyShare-Release-APK
+          path: android/app/build/outputs/apk/release/*.apk
