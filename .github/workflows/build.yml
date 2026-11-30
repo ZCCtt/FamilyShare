@@ -3,10 +3,9 @@ name: Build Docker & APK
 on:
   push:
     branches: [ "main", "master" ]
-  workflow_dispatch: # 允许手动触发
+  workflow_dispatch:
 
 jobs:
-  # 任务 1：构建服务端 Docker 镜像并推送到 GitHub Packages
   build-docker:
     runs-on: ubuntu-latest
     permissions:
@@ -22,18 +21,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
           
-      # 将仓库名转换为全小写（解决 Docker 大写报错）
       - name: Lowercase Repo Name
         run: echo "REPO_LOWER=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
           
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
         with:
-          context: ./server  # 服务端在 server 目录
+          context: ./server
+          # 如果 Dockerfile 放在 server 目录下，保持默认即可；放在根目录则取消下一行注释
+          # file: ./server/Dockerfile
           push: true
           tags: ghcr.io/${{ env.REPO_LOWER }}:latest
 
-  # 任务 2：构建带签名的 Android APK
   build-apk:
     runs-on: ubuntu-latest
     steps:
@@ -48,8 +47,9 @@ jobs:
       - name: Inject Secrets to gradle.properties
         run: |
           cd android
-          # 强行覆盖客户端需要的配置
-          echo "AMAP_KEY=${{ secrets.AMAP_KEY }}" > gradle.properties
+          echo "android.useAndroidX=true" >> gradle.properties
+          echo "android.enableJetifier=true" >> gradle.properties
+          echo "AMAP_KEY=${{ secrets.AMAP_KEY }}" >> gradle.properties
           echo "SERVER_URL=${{ secrets.SERVER_URL }}" >> gradle.properties
           echo "API_TOKEN=${{ secrets.API_TOKEN }}" >> gradle.properties
           
@@ -60,11 +60,8 @@ jobs:
       - name: Build APK
         run: |
           cd android
-          # 因为原仓库没传 gradlew，这里先让云端生成它
           gradle wrapper --gradle-version 8.7
           chmod +x gradlew
-          
-          # 使用刚才恢复的 family.jks 打 Release 包
           ./gradlew assembleRelease \
             -Pandroid.injected.signing.store.file=$(pwd)/app/family.jks \
             -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
